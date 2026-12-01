@@ -9,6 +9,16 @@ resource "aws_dynamodb_table" "tasks" {
   }
 
   attribute {
+    name = "user_id"
+    type = "S"
+  }
+
+  attribute {
+    name = "created_at"
+    type = "S"
+  }
+
+  attribute {
     name = "status"
     type = "S"
   }
@@ -16,6 +26,15 @@ resource "aws_dynamodb_table" "tasks" {
   attribute {
     name = "due_date"
     type = "S"
+  }
+
+  # Lists one user's tasks, newest first (GET /tasks). Partitioning by
+  # user_id means a query can only ever return that user's tasks.
+  global_secondary_index {
+    name            = "user-tasks-index"
+    hash_key        = "user_id"
+    range_key       = "created_at"
+    projection_type = "ALL"
   }
 
   # Option to filter tasks by status and due date
@@ -42,9 +61,16 @@ locals {
   #   resource = "tasks" -> /tasks, "task" -> /tasks/{task_id}
   functions = {
     create_task = { method = "POST", resource = "tasks" }
+    list_tasks  = { method = "GET", resource = "tasks" }
     get_task    = { method = "GET", resource = "task" }
     update_task = { method = "PUT", resource = "task" }
     delete_task = { method = "DELETE", resource = "task" }
+  }
+
+  # Path pattern used to scope each function's invoke permission.
+  api_resource_paths = {
+    tasks = "tasks"
+    task  = "tasks/*"
   }
 
   api_resource_ids = {
@@ -83,6 +109,8 @@ resource "aws_lambda_function" "task" {
       TABLE_NAME = aws_dynamodb_table.tasks.name
     }
   }
+
+  depends_on = [aws_cloudwatch_log_group.lambda]
 }
 
 resource "aws_iam_role" "lambda_exec" {
@@ -100,7 +128,9 @@ resource "aws_iam_role" "lambda_exec" {
   })
 }
 
-# Policy that allows Lambda to access DynamoDB
+# Least-privilege DynamoDB access: only the actions the handlers use.
+#   create/get/update/delete -> item actions on the table
+#   list                     -> Query on the user index only
 resource "aws_iam_policy" "lambda_dynamodb_policy" {
   name = "lambda_dynamodb_policy"
 
@@ -108,19 +138,21 @@ resource "aws_iam_policy" "lambda_dynamodb_policy" {
     Version = "2012-10-17",
     Statement = [
       {
+        Sid    = "TaskItemAccess",
         Effect = "Allow",
         Action = [
           "dynamodb:PutItem",
           "dynamodb:GetItem",
           "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Scan",
-          "dynamodb:Query"
+          "dynamodb:DeleteItem"
         ],
-        Resource = [
-          aws_dynamodb_table.tasks.arn,
-          "${aws_dynamodb_table.tasks.arn}/index/*"
-        ]
+        Resource = aws_dynamodb_table.tasks.arn
+      },
+      {
+        Sid      = "ListOwnTasks",
+        Effect   = "Allow",
+        Action   = "dynamodb:Query",
+        Resource = "${aws_dynamodb_table.tasks.arn}/index/user-tasks-index"
       }
     ]
   })
@@ -131,10 +163,30 @@ resource "aws_iam_role_policy_attachment" "lambda_dynamodb_attach" {
   policy_arn = aws_iam_policy.lambda_dynamodb_policy.arn
 }
 
-# Lets the functions write logs to CloudWatch
-resource "aws_iam_role_policy_attachment" "lambda_logs" {
-  role       = aws_iam_role.lambda_exec.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+# Log groups are created by Terraform (with a retention period), so the
+# functions only need to write to their own groups, not create new ones.
+resource "aws_cloudwatch_log_group" "lambda" {
+  for_each = local.functions
+
+  name              = "/aws/lambda/${each.key}"
+  retention_in_days = 14
+}
+
+resource "aws_iam_role_policy" "lambda_logs" {
+  name = "lambda_logs"
+  role = aws_iam_role.lambda_exec.id
+
+  policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [
+      {
+        Sid      = "WriteOwnLogs",
+        Effect   = "Allow",
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"],
+        Resource = [for g in aws_cloudwatch_log_group.lambda : "${g.arn}:*"]
+      }
+    ]
+  })
 }
 
 # ---------------------------------------------
@@ -198,7 +250,8 @@ resource "aws_lambda_permission" "apigw" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.task[each.key].function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.task_api.execution_arn}/*/*"
+  # Only this function's route (any stage) can invoke it.
+  source_arn = "${aws_api_gateway_rest_api.task_api.execution_arn}/*/${each.value.method}/${local.api_resource_paths[each.value.resource]}"
 }
 
 resource "aws_api_gateway_deployment" "task_api_deployment" {
