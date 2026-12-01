@@ -9,6 +9,16 @@ resource "aws_dynamodb_table" "tasks" {
   }
 
   attribute {
+    name = "user_id"
+    type = "S"
+  }
+
+  attribute {
+    name = "created_at"
+    type = "S"
+  }
+
+  attribute {
     name = "status"
     type = "S"
   }
@@ -16,6 +26,15 @@ resource "aws_dynamodb_table" "tasks" {
   attribute {
     name = "due_date"
     type = "S"
+  }
+
+  # Lists one user's tasks, newest first (GET /tasks). Partitioning by
+  # user_id means a query can only ever return that user's tasks.
+  global_secondary_index {
+    name            = "user-tasks-index"
+    hash_key        = "user_id"
+    range_key       = "created_at"
+    projection_type = "ALL"
   }
 
   # Option to filter tasks by status and due date
@@ -42,6 +61,7 @@ locals {
   #   resource = "tasks" -> /tasks, "task" -> /tasks/{task_id}
   functions = {
     create_task = { method = "POST", resource = "tasks" }
+    list_tasks  = { method = "GET", resource = "tasks" }
     get_task    = { method = "GET", resource = "task" }
     update_task = { method = "PUT", resource = "task" }
     delete_task = { method = "DELETE", resource = "task" }
@@ -100,7 +120,9 @@ resource "aws_iam_role" "lambda_exec" {
   })
 }
 
-# Policy that allows Lambda to access DynamoDB
+# Least-privilege DynamoDB access: only the actions the handlers use.
+#   create/get/update/delete -> item actions on the table
+#   list                     -> Query on the user index only
 resource "aws_iam_policy" "lambda_dynamodb_policy" {
   name = "lambda_dynamodb_policy"
 
@@ -108,19 +130,21 @@ resource "aws_iam_policy" "lambda_dynamodb_policy" {
     Version = "2012-10-17",
     Statement = [
       {
+        Sid    = "TaskItemAccess",
         Effect = "Allow",
         Action = [
           "dynamodb:PutItem",
           "dynamodb:GetItem",
           "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem",
-          "dynamodb:Scan",
-          "dynamodb:Query"
+          "dynamodb:DeleteItem"
         ],
-        Resource = [
-          aws_dynamodb_table.tasks.arn,
-          "${aws_dynamodb_table.tasks.arn}/index/*"
-        ]
+        Resource = aws_dynamodb_table.tasks.arn
+      },
+      {
+        Sid      = "ListOwnTasks",
+        Effect   = "Allow",
+        Action   = "dynamodb:Query",
+        Resource = "${aws_dynamodb_table.tasks.arn}/index/user-tasks-index"
       }
     ]
   })

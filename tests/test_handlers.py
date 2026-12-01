@@ -26,17 +26,29 @@ def handlers(monkeypatch):
             TableName="tasks-table",
             BillingMode="PAY_PER_REQUEST",
             KeySchema=[{"AttributeName": "task_id", "KeyType": "HASH"}],
-            AttributeDefinitions=[{"AttributeName": "task_id", "AttributeType": "S"}],
+            AttributeDefinitions=[
+                {"AttributeName": name, "AttributeType": "S"}
+                for name in ("task_id", "user_id", "created_at")
+            ],
+            GlobalSecondaryIndexes=[{
+                "IndexName": "user-tasks-index",
+                "KeySchema": [
+                    {"AttributeName": "user_id", "KeyType": "HASH"},
+                    {"AttributeName": "created_at", "KeyType": "RANGE"},
+                ],
+                "Projection": {"ProjectionType": "ALL"},
+            }],
         )
         # Reload so the module-level table handle binds to the mocked table.
         mods = {}
-        for name in ("common", "create_task", "get_task", "update_task", "delete_task"):
+        for name in ("common", "create_task", "get_task", "update_task", "delete_task", "list_tasks"):
             mods[name] = importlib.reload(importlib.import_module(name))
         yield mods
 
 
-def event(user=None, task_id=None, body=None):
-    e = {"requestContext": {}, "pathParameters": None, "body": None}
+def event(user=None, task_id=None, body=None, query=None):
+    e = {"requestContext": {}, "pathParameters": None, "body": None,
+         "queryStringParameters": query}
     if user:
         e["requestContext"]["authorizer"] = {"claims": {"sub": user}}
     if task_id:
@@ -76,7 +88,7 @@ def test_create_rejects_bad_json(handlers):
     assert call(handlers, "create_task", user=ALICE, body="[1, 2]")[0] == 400
 
 
-@pytest.mark.parametrize("name", ["create_task", "get_task", "update_task", "delete_task"])
+@pytest.mark.parametrize("name", ["create_task", "get_task", "update_task", "delete_task", "list_tasks"])
 def test_missing_identity_is_unauthorized(handlers, name):
     assert call(handlers, name, task_id="x", body={"title": "t"})[0] == 401
 
@@ -131,3 +143,54 @@ def test_delete(handlers):
     assert call(handlers, "delete_task", user=ALICE, task_id=task["task_id"])[0] == 200
     assert call(handlers, "get_task", user=ALICE, task_id=task["task_id"])[0] == 404
     assert call(handlers, "delete_task", user=ALICE, task_id=task["task_id"])[0] == 404
+
+
+def test_list_returns_only_own_tasks_newest_first(handlers):
+    first = create(handlers, ALICE, title="first")
+    second = create(handlers, ALICE, title="second")
+    create(handlers, BOB, title="bob's")
+
+    status, data = call(handlers, "list_tasks", user=ALICE)
+    assert status == 200
+    assert [t["task_id"] for t in data["tasks"]] == [second["task_id"], first["task_id"]]
+    assert all(t["user_id"] == ALICE for t in data["tasks"])
+    assert "next_token" not in data
+
+    status, data = call(handlers, "list_tasks", user="nobody-sub")
+    assert status == 200
+    assert data["tasks"] == []
+
+
+def test_list_paginates(handlers):
+    ids = {create(handlers, ALICE, title=f"t{i}")["task_id"] for i in range(5)}
+
+    seen, token, pages = [], None, 0
+    while True:
+        query = {"limit": "2"}
+        if token:
+            query["next_token"] = token
+        status, data = call(handlers, "list_tasks", user=ALICE, query=query)
+        assert status == 200
+        assert len(data["tasks"]) <= 2
+        seen += [t["task_id"] for t in data["tasks"]]
+        pages += 1
+        token = data.get("next_token")
+        if not token:
+            break
+    assert set(seen) == ids and len(seen) == 5
+    assert pages >= 3
+
+
+def test_list_rejects_bad_params(handlers):
+    assert call(handlers, "list_tasks", user=ALICE, query={"limit": "abc"})[0] == 400
+    assert call(handlers, "list_tasks", user=ALICE, query={"limit": "0"})[0] == 400
+    assert call(handlers, "list_tasks", user=ALICE, query={"limit": "101"})[0] == 400
+    assert call(handlers, "list_tasks", user=ALICE, query={"next_token": "!!garbage"})[0] == 400
+
+
+def test_list_rejects_token_for_another_user(handlers):
+    for i in range(3):
+        create(handlers, BOB, title=f"b{i}")
+    _, data = call(handlers, "list_tasks", user=BOB, query={"limit": "1"})
+    bobs_token = data["next_token"]
+    assert call(handlers, "list_tasks", user=ALICE, query={"next_token": bobs_token})[0] == 400
