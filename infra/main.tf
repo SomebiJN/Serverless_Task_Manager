@@ -257,14 +257,19 @@ resource "aws_lambda_permission" "apigw" {
 resource "aws_api_gateway_deployment" "task_api_deployment" {
   rest_api_id = aws_api_gateway_rest_api.task_api.id
 
-  # Redeploy whenever routes, auth or integrations change.
+  # Redeploy whenever routes, auth or integrations change. Only stable inputs
+  # are hashed (this file's config and resource IDs): hashing whole resource
+  # objects includes computed attributes that can read back differently after
+  # creation, which makes every plan want a redeploy.
   triggers = {
     redeployment = sha1(jsonencode([
+      filesha1("${path.module}/main.tf"),
       aws_api_gateway_resource.tasks.id,
       aws_api_gateway_resource.task.id,
-      aws_api_gateway_authorizer.cognito,
-      aws_api_gateway_method.task,
-      aws_api_gateway_integration.task,
+      aws_api_gateway_authorizer.cognito.id,
+      aws_api_gateway_authorizer.cognito.provider_arns,
+      [for m in aws_api_gateway_method.task : m.id],
+      [for i in aws_api_gateway_integration.task : i.id],
     ]))
   }
 
