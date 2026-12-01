@@ -1,9 +1,9 @@
 # Input variable definitions
 
 variable "aws_region" {
-  description = "AWS region for all resources."
+  description = "AWS Region for all resources. Must be your AWS project's Region."
   type        = string
-  default     = "us-west-2"
+  default     = "us-east-2"
 }
 
 variable "project_name" {

@@ -23,11 +23,29 @@ scripts/        smoke_test.sh: end-to-end check of a deployed stack
 
 ## Deploy
 
-Requires Terraform >= 1.2 and AWS credentials configured locally.
+Requires Terraform >= 1.10, the AWS CLI, and AWS credentials.
+
+Resources are created in `us-east-2` by default. If your AWS project is in another Region, set `aws_region` (for example `terraform apply -var aws_region=eu-west-1`) and the backend `region` in `infra/providers.tf`.
+
+**1. Credentials.** If you signed in with `aws login`, export the session's temporary credentials so Terraform can use them (the pinned AWS provider can't read `aws login` sessions directly):
+
+```bash
+eval "$(aws configure export-credentials --profile <your-profile> --format env)"
+```
+
+**2. Remote state (first time on each machine).** Terraform state is stored in S3, not on your machine, so it isn't lost when the machine goes away and can be shared between machines. This script creates a private, versioned, encrypted bucket named `serverless-task-manager-tfstate-<account-id>` (if it doesn't exist yet) and runs `terraform init` against it:
+
+```bash
+./scripts/bootstrap_state.sh
+```
+
+State locking uses an S3 lock file, so two applies can't run at the same time.
+
+**3. Deploy.**
 
 ```bash
 cd infra
-terraform init
+terraform plan
 terraform apply
 ```
 
@@ -46,7 +64,7 @@ If an earlier deployment left log groups behind, `apply` fails with `ResourceAlr
 terraform import 'aws_cloudwatch_log_group.lambda["create_task"]' /aws/lambda/create_task
 ```
 
-Terraform state is kept locally and is gitignored. Don't commit `*.tfstate` files: they can contain sensitive values.
+Never commit `*.tfstate` files: they can contain sensitive values. They're gitignored, and with the S3 backend no state is written locally.
 
 ## Endpoints
 
