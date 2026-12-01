@@ -1,6 +1,19 @@
+# Terraform
 .terraform/
-infra/.terraform.lock.hcl
-infra/response.json
-*.tfstate.backup
 *.tfstate
-.terraform.lock.hcl.terraform/
+*.tfstate.*
+*.tfvars
+crash.log
+infra/.terraform.lock.hcl
+
+# Build artifacts
+*.zip
+infra/build/
+
+# Local test output
+response.json
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/

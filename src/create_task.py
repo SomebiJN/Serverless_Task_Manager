@@ -1,49 +1,44 @@
-import json
-import boto3
+"""POST /tasks - create a task owned by the signed-in user."""
+
+import uuid
 from datetime import datetime, timezone
 
-dynamodb = boto3.resource('dynamodb')
-table = dynamodb.Table('tasks-table')
+from common import get_user_id, parse_body, response, table
+
 
 def lambda_handler(event, context):
+    user_id = get_user_id(event)
+    if not user_id:
+        return response(401, {"message": "Unauthorized"})
+
     try:
-        data = json.loads(event.get('body', "{}"))
-        # Generate a unique task_id and timestamp for the new task
-        task_id =  data.get('task_id')
-        timestamp = datetime.now(timezone.utc).isoformat()
+        data = parse_body(event)
+    except ValueError:
+        return response(400, {"message": "Request body must be a valid JSON object"})
 
-        if not task_id:
-            return {
-                'statusCode': 400,
-                'body': json.dumps({'error': 'task_id is required'})
-            }
+    task_id = str(uuid.uuid4())
+    timestamp = datetime.now(timezone.utc).isoformat()
 
-        # Insert new tasks into the DynamoDB table with default values
-        table.put_item(
-            Item={
-                    'task_id': task_id,
-                    'title': data.get('title', 'Untitled Task'),
-                    'description': data.get('description', ''),
-                    'status': data.get('status', 'pending'),
-                    'priority': data.get('priority', 'medium'),
-                    'created_at': timestamp,
-                    'updated_at': timestamp,
-                    'due_date': data.get('due_date', "N/A"),
-                    'assigned_to': data.get('assigned_to', None),
-                    'category': data.get('category', 'general'),
-                    'tags': data.get('tags', []),
-                    'attachments': data.get('attachments', [])
-                }
-            )
+    item = {
+        "task_id": task_id,
+        "user_id": user_id,
+        "title": data.get("title", "Untitled Task"),
+        "description": data.get("description", ""),
+        "status": data.get("status", "pending"),
+        "priority": data.get("priority", "medium"),
+        "created_at": timestamp,
+        "updated_at": timestamp,
+        "due_date": data.get("due_date", "N/A"),
+        "assigned_to": data.get("assigned_to"),
+        "category": data.get("category", "general"),
+        "tags": data.get("tags", []),
+        "attachments": data.get("attachments", []),
+    }
 
-        return {
-                'statusCode': 201,
-                'body': json.dumps({'task_id': task_id, 'message': 'Task created successfully'})
-        }
-
+    try:
+        table.put_item(Item=item, ConditionExpression="attribute_not_exists(task_id)")
     except Exception as e:
-        return {
-            'statusCode': 500,
-            'headers': {'Content-Type': 'application/json'},
-            'body': json.dumps({'message': 'Error creating task: {}'.format(str(e))})
-        }
+        print(f"Error creating task: {e}")
+        return response(500, {"message": "Error creating task"})
+
+    return response(201, {"message": "Task created successfully", "task": item})
