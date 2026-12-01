@@ -1,29 +1,30 @@
-# This file contains the code to delete a task from the DynamoDB table. 
-# The code is similar to the create_task.py file, but instead of inserting data into the table, 
-# it deletes a task based on the task_id provided in the request. 
-# The response message indicates whether the task was deleted successfully or not.
+"""DELETE /tasks/{task_id} - delete a task owned by the signed-in user."""
 
-import json
-import boto3
+from botocore.exceptions import ClientError
 
-dynamodb = boto3.resource('dynamodb')
-table = dynamodb.Table('tasks-table')
+from common import get_task_id, get_user_id, response, table
+
 
 def lambda_handler(event, context):
-    task_id = event['pathParameters']['task_id']
+    user_id = get_user_id(event)
+    if not user_id:
+        return response(401, {"message": "Unauthorized"})
 
-    response = table.delete_item(
-        Key={'task_id': task_id},
-        ReturnValues="ALL_OLD"
-    )
+    task_id = get_task_id(event)
+    if not task_id:
+        return response(400, {"message": "task_id is required"})
 
-    if 'Attributes' in response:
-        return {
-            'statusCode': 200,
-            'body': json.dumps({'message': 'Task deleted successfully'})
-        }
-    else:
-        return {
-            'statusCode': 404,
-            'body': json.dumps({'message': 'Task not found'})
-        }
+    try:
+        table.delete_item(
+            Key={"task_id": task_id},
+            # Only delete a task that exists and belongs to the caller.
+            ConditionExpression="attribute_exists(task_id) AND user_id = :user_id",
+            ExpressionAttributeValues={":user_id": user_id},
+        )
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return response(404, {"message": "Task not found"})
+        print(f"Error deleting task {task_id}: {e}")
+        return response(500, {"message": "Error deleting task"})
+
+    return response(200, {"message": "Task deleted successfully"})
