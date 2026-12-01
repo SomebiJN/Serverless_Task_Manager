@@ -40,6 +40,12 @@ Terraform packages `src/*.py` into `infra/build/lambda.zip` automatically. When 
 | `cognito_user_pool_id` | Admin commands (e.g. confirming a user)     |
 | `aws_region`           | Region for the AWS CLI commands below       |
 
+If an earlier deployment left log groups behind, `apply` fails with `ResourceAlreadyExistsException` for `/aws/lambda/<function>`. Import each one, then apply again:
+
+```bash
+terraform import 'aws_cloudwatch_log_group.lambda["create_task"]' /aws/lambda/create_task
+```
+
 Terraform state is kept locally and is gitignored. Don't commit `*.tfstate` files: they can contain sensitive values.
 
 ## Endpoints
@@ -188,7 +194,7 @@ curl -X DELETE "$API_URL/tasks/$TASK_ID" -H "Authorization: $TOKEN"
 
 **Listing.** `GET /tasks` queries a global secondary index, `user-tasks-index`, with `user_id` as the partition key and `created_at` as the sort key. Because the caller's ID is the partition key, the query can only reach that user's tasks, reads only those items, and returns them sorted by creation time. A table scan filtered by `user_id` would read every user's tasks on each request. The `status-index` and `due-date-index` partition by status and due date across all users, so they can't serve a per-user query; no handler uses them today.
 
-**Least privilege.** The Lambda role can only do `PutItem`, `GetItem`, `UpdateItem` and `DeleteItem` on the table, and `Query` on `user-tasks-index`. It has no `Scan`, and no access to the other indexes.
+**Least privilege.** The Lambda role can only do `PutItem`, `GetItem`, `UpdateItem` and `DeleteItem` on the table, and `Query` on `user-tasks-index`. It has no `Scan`, and no access to the other indexes. It can write logs only to its own functions' log groups (which Terraform creates, with 14-day retention), and each Lambda can only be invoked by API Gateway for its own route.
 
 ## Checking a live deployment
 

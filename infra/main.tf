@@ -67,6 +67,12 @@ locals {
     delete_task = { method = "DELETE", resource = "task" }
   }
 
+  # Path pattern used to scope each function's invoke permission.
+  api_resource_paths = {
+    tasks = "tasks"
+    task  = "tasks/*"
+  }
+
   api_resource_ids = {
     tasks = aws_api_gateway_resource.tasks.id
     task  = aws_api_gateway_resource.task.id
@@ -103,6 +109,8 @@ resource "aws_lambda_function" "task" {
       TABLE_NAME = aws_dynamodb_table.tasks.name
     }
   }
+
+  depends_on = [aws_cloudwatch_log_group.lambda]
 }
 
 resource "aws_iam_role" "lambda_exec" {
@@ -155,10 +163,30 @@ resource "aws_iam_role_policy_attachment" "lambda_dynamodb_attach" {
   policy_arn = aws_iam_policy.lambda_dynamodb_policy.arn
 }
 
-# Lets the functions write logs to CloudWatch
-resource "aws_iam_role_policy_attachment" "lambda_logs" {
-  role       = aws_iam_role.lambda_exec.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+# Log groups are created by Terraform (with a retention period), so the
+# functions only need to write to their own groups, not create new ones.
+resource "aws_cloudwatch_log_group" "lambda" {
+  for_each = local.functions
+
+  name              = "/aws/lambda/${each.key}"
+  retention_in_days = 14
+}
+
+resource "aws_iam_role_policy" "lambda_logs" {
+  name = "lambda_logs"
+  role = aws_iam_role.lambda_exec.id
+
+  policy = jsonencode({
+    Version = "2012-10-17",
+    Statement = [
+      {
+        Sid      = "WriteOwnLogs",
+        Effect   = "Allow",
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"],
+        Resource = [for g in aws_cloudwatch_log_group.lambda : "${g.arn}:*"]
+      }
+    ]
+  })
 }
 
 # ---------------------------------------------
@@ -222,7 +250,8 @@ resource "aws_lambda_permission" "apigw" {
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.task[each.key].function_name
   principal     = "apigateway.amazonaws.com"
-  source_arn    = "${aws_api_gateway_rest_api.task_api.execution_arn}/*/*"
+  # Only this function's route (any stage) can invoke it.
+  source_arn = "${aws_api_gateway_rest_api.task_api.execution_arn}/*/${each.value.method}/${local.api_resource_paths[each.value.resource]}"
 }
 
 resource "aws_api_gateway_deployment" "task_api_deployment" {
